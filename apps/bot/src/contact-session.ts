@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { InboundEvent, OutboundMessage } from "@sofullchat/core";
+import { isWindowOpen, type InboundEvent, type OutboundMessage, type TemplateRef } from "@sofullchat/core";
 import {
   handleInbound,
   handleWake,
@@ -10,7 +10,8 @@ import {
 } from "@sofullchat/flow-runtime";
 import type { Env, OutboundJob } from "./env.ts";
 import { flows } from "./flows.ts";
-import { audit, ensureContact, insertMessage, logEvent, mirrorContact, toStatements, type SqlSpec } from "./store.ts";
+import { getSealer, type Sealer } from "./crypto.ts";
+import { audit, ensureContact, insertMessage, logEvent, mirrorContact, setHandle, toStatements, type SqlSpec } from "./store.ts";
 
 /** Lo que falta reflejar afuera (D1 y cola de salida) después de guardar un paso. */
 interface Outbox {
@@ -19,6 +20,9 @@ interface Outbox {
 }
 
 type AlarmOp = { type: "set"; at: number } | { type: "delete" };
+
+/** Error que el panel traduce a 409: el canal no permite mensajes libres fuera de la ventana. */
+export const WINDOW_CLOSED = "VENTANA_CERRADA";
 
 const RECENT_EVENTS = 500;
 const RETRY_FLUSH_MS = 30_000;
@@ -37,6 +41,17 @@ export class ContactSession extends DurableObject<Env> {
     return this.ctx.storage.get<ContactState>("state");
   }
 
+  private sealer(): Promise<Sealer> {
+    return getSealer(this.env.MESSAGES_KEY);
+  }
+
+  private async sealedFields(s: ContactState): Promise<Record<string, string>> {
+    const sealer = await this.sealer();
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(s.fields)) out[k] = await sealer.seal(v);
+    return out;
+  }
+
   async handleInbound(event: InboundEvent): Promise<void> {
     await this.flush();
     const recent = (await this.ctx.storage.get<string[]>("recent")) ?? [];
@@ -52,7 +67,12 @@ export class ContactSession extends DurableObject<Env> {
       state = { ...state, displayName: event.displayName };
     }
 
-    const result = handleInbound(state, { text: event.text, payload: event.payload }, { flows, now });
+    // El teléfono que informa el canal (WhatsApp) queda disponible para los flujos.
+    if (event.handle && state.fields.telefono_canal !== event.handle) {
+      state = { ...state, fields: { ...state.fields, telefono_canal: event.handle } };
+    }
+    const result = handleInbound(state, { text: event.text, payload: event.payload, attachment: event.attachment?.type }, { flows, now });
+    const sealer = await this.sealer();
     const pre: SqlSpec[] = [
       logEvent(event.eventId, event.channel, at),
       insertMessage({
@@ -60,12 +80,13 @@ export class ContactSession extends DurableObject<Env> {
         contactId: state.contactId,
         channel: event.channel,
         direction: "in",
-        body: { text: event.text, payload: event.payload },
+        bodyJson: await sealer.seal(JSON.stringify({ text: event.text, payload: event.payload, attachment: event.attachment })),
         sentBy: "contacto",
         status: "recibido",
         at,
       }),
     ];
+    if (event.handle) pre.push(setHandle(event.channel, event.externalUserId, await sealer.seal(event.handle)));
     const nextRecent = [...recent, event.eventId].slice(-RECENT_EVENTS);
     await this.commit(result.state, result.effects, pre, event, nextRecent);
   }
@@ -83,13 +104,32 @@ export class ContactSession extends DurableObject<Env> {
     }
   }
 
-  /** Respuesta escrita por una persona desde el panel. No altera la derivación. */
+  /**
+   * Respuesta escrita por una persona desde el panel. No altera la derivación.
+   * En canales con ventana de 24 h, fuera de ella solo se puede usar una plantilla (sendTemplate).
+   */
   async humanReply(text: string): Promise<string> {
     await this.flush();
     const state = await this.load();
     if (!state) throw new Error("Contacto sin estado");
+    if (!isWindowOpen(state.channel, state.lastInboundAt, new Date())) throw new Error(WINDOW_CLOSED);
+    return this.sendHuman(state, { id: crypto.randomUUID(), text }, "respuesta_humana");
+  }
+
+  /** Envía una plantilla aprobada de WhatsApp. Válido dentro y fuera de la ventana. */
+  async sendTemplate(template: TemplateRef): Promise<string> {
+    await this.flush();
+    const state = await this.load();
+    if (!state) throw new Error("Contacto sin estado");
+    if (state.channel !== "whatsapp") throw new Error("Las plantillas solo existen en WhatsApp");
+    const text = `[plantilla ${template.name}${template.bodyParams?.length ? `: ${template.bodyParams.join(" | ")}` : ""}]`;
+    return this.sendHuman(state, { id: crypto.randomUUID(), text, template }, `plantilla_${template.name}`);
+  }
+
+  private async sendHuman(state: ContactState, msg: OutboundMessage, action: string): Promise<string> {
     const at = new Date().toISOString();
-    const msg: OutboundMessage = { id: crypto.randomUUID(), text };
+    const text = msg.text;
+    const sealer = await this.sealer();
     await this.persist(state, {
       sql: [
         insertMessage({
@@ -97,12 +137,12 @@ export class ContactSession extends DurableObject<Env> {
           contactId: state.contactId,
           channel: state.channel,
           direction: "out",
-          body: { text },
+          bodyJson: await sealer.seal(JSON.stringify({ text })),
           sentBy: "humano",
           status: "en_cola",
           at,
         }),
-        audit("admin", "respuesta_humana", state.contactId, null, at),
+        audit("admin", action, state.contactId, null, at),
       ],
       jobs: [{ type: "deliver", channel: state.channel, externalUserId: state.externalUserId, messages: [msg] }],
     });
@@ -116,7 +156,10 @@ export class ContactSession extends DurableObject<Env> {
     if (!state) return;
     const next = resumeBot(state);
     const at = new Date().toISOString();
-    await this.persist(next, { sql: [...mirrorContact(next, at), audit("admin", "reanudar_bot", next.contactId, null, at)], jobs: [] });
+    await this.persist(next, {
+      sql: [...mirrorContact(next, at, await this.sealedFields(next)), audit("admin", "reanudar_bot", next.contactId, null, at)],
+      jobs: [],
+    });
   }
 
   async getState(): Promise<ContactState | undefined> {
@@ -130,6 +173,7 @@ export class ContactSession extends DurableObject<Env> {
     const jobs: OutboundJob[] = [];
     const outgoing: OutboundMessage[] = [];
     const alarms: AlarmOp[] = [];
+    const sealer = await this.sealer();
 
     for (const e of effects) {
       switch (e.type) {
@@ -142,7 +186,7 @@ export class ContactSession extends DurableObject<Env> {
               contactId: state.contactId,
               channel: state.channel,
               direction: "out",
-              body: { text: e.text, quickReplies: e.quickReplies },
+              bodyJson: await sealer.seal(JSON.stringify({ text: e.text, quickReplies: e.quickReplies })),
               sentBy: "bot",
               status: "en_cola",
               flowId: e.flowId,
@@ -171,7 +215,7 @@ export class ContactSession extends DurableObject<Env> {
     if (outgoing.length) {
       jobs.unshift({ type: "deliver", channel: state.channel, externalUserId: state.externalUserId, messages: outgoing });
     }
-    sql.push(...mirrorContact(state, at));
+    sql.push(...mirrorContact(state, at, await this.sealedFields(state)));
     await this.persist(state, { sql, jobs }, alarms, recent);
   }
 

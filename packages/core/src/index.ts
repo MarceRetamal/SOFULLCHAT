@@ -25,10 +25,14 @@ export const InboundEventSchema = z
     receivedAt: z.iso.datetime(),
     text: z.string().max(4096).optional(),
     /** Payload de una respuesta rápida o botón. */
-    payload: z.string().max(64).optional(),
+    payload: z.string().max(200).optional(),
+    /** Dato de contacto secundario del canal (por ejemplo, el teléfono en WhatsApp cuando viene). */
+    handle: z.string().max(64).optional(),
+    /** Adjunto recibido (audio, imagen, documento...). Se guarda la referencia; el archivo no se descarga en F1. */
+    attachment: z.object({ type: z.string().max(32), id: z.string().max(200).optional() }).optional(),
   })
-  .refine((e) => e.text !== undefined || e.payload !== undefined, {
-    message: "El evento debe traer texto o payload",
+  .refine((e) => e.text !== undefined || e.payload !== undefined || e.attachment !== undefined, {
+    message: "El evento debe traer texto, payload o adjunto",
   });
 export type InboundEvent = z.infer<typeof InboundEventSchema>;
 
@@ -38,6 +42,16 @@ export interface OutboundMessage {
   id: string;
   text: string;
   quickReplies?: QuickReply[];
+  /** Plantilla aprobada: única forma de escribir por WhatsApp fuera de la ventana de 24 h. */
+  template?: TemplateRef;
+}
+
+export interface TemplateRef {
+  name: string;
+  /** Código de idioma de la plantilla, por ejemplo es_AR. */
+  language: string;
+  /** Valores de las variables del cuerpo, en orden. */
+  bodyParams?: string[];
 }
 
 /**

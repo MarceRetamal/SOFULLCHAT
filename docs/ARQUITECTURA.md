@@ -273,7 +273,7 @@ sofullchat/
   packages/
     core/             tipos canónicos (InboundEvent, OutboundMessage), ventanas por canal, utilidades
     flow-runtime/     intérprete de flujos, protocolo de urgencias y simulador; puro y testeable sin Cloudflare
-    channels/         adaptadores de Telegram y chat web
+    channels/         adaptadores de Telegram, chat web y WhatsApp; firma de webhooks de Meta
   flows/              flujos en YAML, versionados en git
   scripts/            compilación y validación de flujos
   .github/workflows/  CI
@@ -287,7 +287,7 @@ Decisiones de la Fase 0 respecto del diseño original:
 | Versiones de flujos en D1 | Flujos en git, compilados al Worker | Cada despliegue es una versión; el historial es el de git |
 | Panel Next.js | API del panel con token, sin interfaz todavía | La interfaz se construye sobre esta API en la fase siguiente |
 | Chat web por WebSocket | Chat web por consulta periódica cada 2,5 s | Más simple y suficiente para un estudio |
-| Cifrado a nivel campo de los mensajes | Pendiente | D1 cifra en reposo; el cifrado por campo se agrega antes de sumar WhatsApp |
+| Cifrado a nivel campo de los mensajes | Implementado en F1: AES-256-GCM sobre mensajes, campos del contacto y teléfono | Clave en el secreto `MESSAGES_KEY` |
 | IA (clasificación y resúmenes) | Pendiente (F3) | El protocolo de urgencias funciona hoy con frases, sin IA |
 
 | Área | Decisión |
@@ -300,6 +300,17 @@ Decisiones de la Fase 0 respecto del diseño original:
 | Costo estimado | Plan Workers Paid (USD 5/mes) cubre el volumen de un estudio; Queues y Durable Objects están incluidos en ese plan dentro de sus cuotas [A VERIFICAR: cuotas vigentes] |
 
 ---
+
+### Fase 1 (WhatsApp): decisiones
+
+| Tema | Decisión | Motivo |
+|---|---|---|
+| Identidad | BSUID (`from_user_id`) como identificador; el teléfono como dato secundario cifrado | Desde abril de 2026 el teléfono puede no venir en los webhooks si el usuario adoptó nombre de usuario; el BSUID viene siempre |
+| Destinatario | `recipient` con el BSUID, o `to` si el contacto se identificó por teléfono | La API acepta BSUID para enviar desde julio de 2026 |
+| Opciones | Botones (hasta 3, títulos de hasta 20) o lista (hasta 10, títulos de hasta 24) | Límites de la API v27.0 |
+| Ventana de 24 h | El panel rechaza respuestas libres fuera de la ventana; las plantillas se envían por una ruta propia | Error 131047 de la API |
+| Adjuntos | Se registra tipo e id; descarga a R2 pendiente | Reduce alcance de F1 |
+| Estados | Los webhooks de estado actualizan `delivery_status` (enviado, entregado, leído, fallido) | Trazabilidad de cada mensaje |
 
 ## 10. Plan por fases
 

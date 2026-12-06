@@ -41,7 +41,12 @@
     // Orígenes que pueden usar el chat web, separados por coma.
     "ALLOWED_ORIGINS": "https://vindexlegal.com.ar",
     // "true" incluye en el aviso el último mensaje del contacto. Por defecto no, por secreto profesional.
-    "NOTIFY_INCLUDE_TEXT": "false"
+    "NOTIFY_INCLUDE_TEXT": "false",
+    // WhatsApp Cloud API: id del número de negocio (App Dashboard > WhatsApp > API Setup). Vacío desactiva el canal.
+    "WHATSAPP_PHONE_NUMBER_ID": "",
+    "WHATSAPP_API_VERSION": "v27.0"
   }
-  // Secretos (npx wrangler secret put NOMBRE): TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TOKEN
+  // Secretos (npx wrangler secret put NOMBRE):
+  //   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TOKEN, MESSAGES_KEY,
+  //   WHATSAPP_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN
 }

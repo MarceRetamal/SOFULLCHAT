@@ -2,11 +2,17 @@ import { InboundEventSchema, contactKey } from "@sofullchat/core";
 import {
   TELEGRAM_SECRET_HEADER,
   buildAnswerCallback,
+  metaVerifyChallenge,
   parseTelegramUpdate,
   parseWebMessage,
+  parseWhatsAppWebhook,
+  verifyMetaSignature,
   verifyTelegramSecret,
   type TelegramUpdate,
+  type WaWebhook,
 } from "@sofullchat/channels";
+import { WINDOW_CLOSED } from "./contact-session.ts";
+import { getSealer } from "./crypto.ts";
 import type { Env, InboundJob, OutboundJob } from "./env.ts";
 import { corsHeaders, isAdmin, json, readJson } from "./http.ts";
 import { deliver } from "./sender.ts";
@@ -43,6 +49,46 @@ async function telegramWebhook(req: Request, env: Env, ctx: ExecutionContext): P
   return new Response("ok");
 }
 
+async function whatsappWebhook(req: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!env.WHATSAPP_PHONE_NUMBER_ID || !env.WHATSAPP_APP_SECRET || !env.WHATSAPP_VERIFY_TOKEN) {
+    return new Response("not found", { status: 404 });
+  }
+  if (req.method === "GET") {
+    const challenge = metaVerifyChallenge(url, env.WHATSAPP_VERIFY_TOKEN);
+    return challenge ? new Response(challenge, { headers: { "content-type": "text/plain" } }) : new Response("forbidden", { status: 403 });
+  }
+
+  // La firma se calcula sobre el cuerpo crudo: hay que leerlo como texto antes de interpretarlo.
+  const raw = await req.text();
+  if (raw.length > 2_000_000) return new Response("too large", { status: 413 });
+  if (!(await verifyMetaSignature(raw, req.headers.get("x-hub-signature-256"), env.WHATSAPP_APP_SECRET))) {
+    return new Response("forbidden", { status: 403 });
+  }
+  let body: WaWebhook;
+  try {
+    body = JSON.parse(raw) as WaWebhook;
+  } catch {
+    return new Response("bad request", { status: 400 });
+  }
+
+  const { events, statuses } = parseWhatsAppWebhook(body, env.WHATSAPP_PHONE_NUMBER_ID, new Date());
+  for (let i = 0; i < events.length; i += 100) {
+    await env.INBOUND.sendBatch(events.slice(i, i + 100).map((event) => ({ body: { type: "inbound" as const, event } })));
+  }
+  if (statuses.length) {
+    const stmts = statuses.map((s) =>
+      env.DB.prepare(
+        `UPDATE messages SET delivery_status = ?,
+           status = CASE WHEN ? = 'failed' THEN 'fallido' ELSE status END,
+           error = COALESCE(?, error)
+         WHERE external_message_id = ?`,
+      ).bind(s.status, s.status, s.error ?? null, s.externalMessageId),
+    );
+    ctx.waitUntil(env.DB.batch(stmts).then(() => undefined, (e: Error) => console.error(`Estados de WhatsApp: ${e.message}`)));
+  }
+  return new Response("ok");
+}
+
 async function webPost(req: Request, env: Env, cors: Record<string, string>): Promise<Response> {
   let body: unknown;
   try {
@@ -73,7 +119,9 @@ async function webPoll(url: URL, env: Env, cors: Record<string, string>): Promis
   )
     .bind(sessionId, after)
     .all<{ seq: number; body_json: string }>();
-  const messages = rows.results.map((r) => ({ seq: r.seq, ...(JSON.parse(r.body_json) as object) }));
+  const sealer = await getSealer(env.MESSAGES_KEY);
+  const messages = [];
+  for (const r of rows.results) messages.push({ seq: r.seq, ...(JSON.parse(await sealer.open(r.body_json)) as object) });
   return json({ messages }, 200, cors);
 }
 
@@ -101,8 +149,27 @@ async function admin(req: Request, url: URL, env: Env): Promise<Response> {
            FROM messages WHERE contact_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200`,
       )
         .bind(contactId)
-        .all();
-      return json({ messages: rows.results });
+        .all<{ body_json: string } & Record<string, unknown>>();
+      const sealer = await getSealer(env.MESSAGES_KEY);
+      const messages = [];
+      for (const { body_json, ...rest } of rows.results) messages.push({ ...rest, body: JSON.parse(await sealer.open(body_json)) });
+      return json({ messages });
+    }
+
+    if (req.method === "GET" && action === "profile") {
+      const sealer = await getSealer(env.MESSAGES_KEY);
+      const [fields, tags, ids] = await Promise.all([
+        env.DB.prepare("SELECT key, value FROM contact_fields WHERE contact_id = ?").bind(contactId).all<{ key: string; value: string }>(),
+        env.DB.prepare("SELECT tag FROM contact_tags WHERE contact_id = ?").bind(contactId).all<{ tag: string }>(),
+        env.DB.prepare("SELECT channel, handle, last_inbound_at FROM contact_identities WHERE contact_id = ?")
+          .bind(contactId)
+          .all<{ channel: string; handle: string | null; last_inbound_at: string | null }>(),
+      ]);
+      const out: Record<string, string> = {};
+      for (const f of fields.results) out[f.key] = await sealer.open(f.value);
+      const identities = [];
+      for (const i of ids.results) identities.push({ ...i, handle: i.handle ? await sealer.open(i.handle) : null });
+      return json({ fields: out, tags: tags.results.map((t) => t.tag), identities });
     }
 
     const identity = await identityOf(env.DB, contactId);
@@ -115,7 +182,27 @@ async function admin(req: Request, url: URL, env: Env): Promise<Response> {
       const body = (await readJson(req).catch(() => null)) as { text?: unknown } | null;
       const text = typeof body?.text === "string" ? body.text.trim() : "";
       if (!text || text.length > 4000) return json({ error: "Texto inválido" }, 400);
-      return json({ id: await stub.humanReply(text) }, 202);
+      try {
+        return json({ id: await stub.humanReply(text) }, 202);
+      } catch (e) {
+        if ((e as Error).message.includes(WINDOW_CLOSED)) {
+          return json({ error: "Pasaron más de 24 h desde el último mensaje del contacto: solo se puede enviar una plantilla aprobada." }, 409);
+        }
+        throw e;
+      }
+    }
+
+    if (req.method === "POST" && action === "template") {
+      const body = (await readJson(req).catch(() => null)) as { name?: unknown; language?: unknown; bodyParams?: unknown } | null;
+      const name = typeof body?.name === "string" ? body.name : "";
+      const language = typeof body?.language === "string" ? body.language : "es_AR";
+      const params = Array.isArray(body?.bodyParams) ? body.bodyParams : [];
+      if (!/^[a-z0-9_]{1,512}$/.test(name) || !/^[a-z]{2}(_[A-Z]{2})?$/.test(language)) return json({ error: "Plantilla inválida" }, 400);
+      if (params.length > 20 || !params.every((p): p is string => typeof p === "string" && p.length > 0 && p.length <= 1024)) {
+        return json({ error: "Parámetros inválidos" }, 400);
+      }
+      if (identity.channel !== "whatsapp") return json({ error: "Las plantillas solo existen en WhatsApp" }, 400);
+      return json({ id: await stub.sendTemplate({ name, language, bodyParams: params }) }, 202);
     }
 
     if (req.method === "POST" && action === "resume") {
@@ -132,6 +219,7 @@ export default {
     const path = url.pathname;
 
     if (path === "/webhooks/telegram" && req.method === "POST") return telegramWebhook(req, env, ctx);
+    if (path === "/webhooks/whatsapp" && (req.method === "GET" || req.method === "POST")) return whatsappWebhook(req, url, env, ctx);
 
     if (path.startsWith("/web/")) {
       const cors = corsHeaders(req, env);

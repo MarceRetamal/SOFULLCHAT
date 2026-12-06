@@ -14,6 +14,15 @@ export interface Env {
   OWNER_TELEGRAM_CHAT_ID?: string;
   ALLOWED_ORIGINS?: string;
   NOTIFY_INCLUDE_TEXT?: string;
+
+  /** Clave AES-256 en base64 para cifrar mensajes y datos del contacto. */
+  MESSAGES_KEY?: string;
+
+  WHATSAPP_TOKEN?: string;
+  WHATSAPP_APP_SECRET?: string;
+  WHATSAPP_VERIFY_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_API_VERSION?: string;
 }
 
 export interface InboundJob {
