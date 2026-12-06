@@ -1,0 +1,47 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "sofullchat",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": true } },
+
+  // Compila flows/*.yaml antes de cada dev y deploy.
+  "build": { "command": "node ../../scripts/build-flows.ts", "watch_dir": "../../flows" },
+
+  "d1_databases": [
+    // Crear con: npx wrangler d1 create sofullchat  y pegar el id.
+    { "binding": "DB", "database_name": "sofullchat", "database_id": "REEMPLAZAR_CON_ID_DE_D1", "migrations_dir": "migrations" }
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "CONTACT_SESSION", "class_name": "ContactSession" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ContactSession"] }],
+
+  "queues": {
+    "producers": [
+      { "binding": "INBOUND", "queue": "sofullchat-inbound" },
+      { "binding": "OUTBOUND", "queue": "sofullchat-outbound" }
+    ],
+    "consumers": [
+      { "queue": "sofullchat-inbound", "max_batch_size": 10, "max_batch_timeout": 1, "max_retries": 5, "dead_letter_queue": "sofullchat-dlq" },
+      { "queue": "sofullchat-outbound", "max_batch_size": 10, "max_batch_timeout": 1, "max_retries": 8, "dead_letter_queue": "sofullchat-dlq" }
+    ]
+  },
+
+  // Límite de mensajes del chat web por sesión.
+  "ratelimits": [{ "name": "WEB_LIMITER", "namespace_id": "2001", "simple": { "limit": 20, "period": 60 } }],
+
+  // Limpieza diaria de eventos procesados (idempotencia) con más de 30 días.
+  "triggers": { "crons": ["17 7 * * *"] },
+
+  "vars": {
+    // Chat de Telegram donde llegan los avisos de derivación (tu chat privado con el bot).
+    "OWNER_TELEGRAM_CHAT_ID": "",
+    // Orígenes que pueden usar el chat web, separados por coma.
+    "ALLOWED_ORIGINS": "https://vindexlegal.com.ar",
+    // "true" incluye en el aviso el último mensaje del contacto. Por defecto no, por secreto profesional.
+    "NOTIFY_INCLUDE_TEXT": "false"
+  }
+  // Secretos (npx wrangler secret put NOMBRE): TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TOKEN
+}
