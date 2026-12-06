@@ -1,5 +1,8 @@
 import {
+  buildCommentReply,
+  buildMetaSend,
   buildTelegramSend,
+  classifyMetaResponse,
   buildWhatsAppSend,
   classifyTelegramResponse,
   classifyWhatsAppResponse,
@@ -21,6 +24,20 @@ async function callApi(spec: HttpRequestSpec, classify: (status: number, body: u
 
 const callTelegram = (spec: HttpRequestSpec) => callApi(spec, classifyTelegramResponse);
 const callWhatsApp = (spec: HttpRequestSpec) => callApi(spec, classifyWhatsAppResponse);
+const callMeta = (spec: HttpRequestSpec) => callApi(spec, classifyMetaResponse);
+
+function metaConfig(env: Env) {
+  if (!env.META_PAGE_TOKEN || !env.META_PAGE_ID) return null;
+  return { token: env.META_PAGE_TOKEN, pageId: env.META_PAGE_ID, apiVersion: env.META_API_VERSION || "v27.0" };
+}
+
+/** Errores de Meta que conviene explicar en el panel. */
+function explainMetaError(error: string, privateReply: boolean): string {
+  if (privateReply) return `Respuesta privada rechazada (ya enviada, comentario de más de 7 días o sin permiso): ${error}`;
+  if (/\b10\/2018278\b/.test(error)) return `Fuera de la ventana de 24 h: ${error}`;
+  if (/\b551\b/.test(error)) return `La persona no está disponible para recibir mensajes: ${error}`;
+  return error;
+}
 
 /** Envía las llamadas de un mensaje en orden. Devuelve el id externo del último trozo, o el resultado de error. */
 async function sendSpecs(
@@ -54,6 +71,18 @@ export async function deliver(env: Env, job: OutboundJob): Promise<number | null
       if (r.kind === "retry") return r.afterSeconds;
       if (r.kind === "fail") console.error(`Aviso al titular no enviado: ${r.error}`);
     }
+    return null;
+  }
+
+  if (job.type === "comment_reply") {
+    const cfg = metaConfig(env);
+    if (!cfg) return null;
+    const r = await callMeta(buildCommentReply(cfg, job.channel, job.commentId, job.text));
+    if (r.kind === "retry") return r.afterSeconds;
+    const at = new Date().toISOString();
+    await env.DB.prepare("INSERT INTO audit_log (actor, action, contact_id, detail, at) VALUES ('bot', ?, ?, ?, ?)")
+      .bind(r.kind === "ok" ? "respuesta_publica" : "respuesta_publica_fallida", job.contactId, r.kind === "ok" ? null : r.error, at)
+      .run();
     return null;
   }
 
@@ -94,9 +123,32 @@ export async function deliver(env: Env, job: OutboundJob): Promise<number | null
         }
         break;
       }
+      case "instagram":
+      case "messenger": {
+        const cfg = metaConfig(env);
+        if (!cfg || (job.channel === "instagram" && !env.INSTAGRAM_ACCOUNT_ID)) {
+          await setStatus(env, msg.id, "fallido", { error: `${job.channel} sin configurar` });
+          break;
+        }
+        const r = await sendSpecs(buildMetaSend(cfg, job.channel, job.externalUserId, msg), callMeta);
+        if (r.kind === "retry") return r.afterSeconds;
+        if (r.kind === "fail") {
+          await setStatus(env, msg.id, "fallido", { error: explainMetaError(r.error, !!msg.privateReplyTo) });
+          break;
+        }
+        await setStatus(env, msg.id, "enviado", { externalId: r.messageId });
+        // La respuesta privada revela el id de chat de quien comentó. Si difiere del id del comentario
+        // (Facebook), se guarda como alias para que su respuesta siga en la misma conversación.
+        const canonical = job.canonicalId ?? job.externalUserId;
+        if (msg.privateReplyTo && r.recipientId && r.recipientId !== canonical) {
+          await env.DB.prepare("INSERT OR IGNORE INTO identity_aliases (channel, alias_id, external_id, created_at) VALUES (?, ?, ?, ?)")
+            .bind(job.channel, r.recipientId, canonical, new Date().toISOString())
+            .run();
+        }
+        break;
+      }
       default:
-        // Instagram y Messenger llegan en F2.
-        await setStatus(env, msg.id, "fallido", { error: `Canal ${job.channel} sin adaptador todavía` });
+        await setStatus(env, msg.id, "fallido", { error: "Canal sin adaptador" });
     }
   }
   return null;

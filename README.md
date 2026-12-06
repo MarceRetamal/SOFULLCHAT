@@ -10,7 +10,7 @@ Corre en Cloudflare Workers con Queues, Durable Objects (uno por contacto) y D1.
 |---|---|---|
 | F0 | Motor de flujos, simulador, Telegram, chat web, API del panel, protocolo de urgencias | Implementada |
 | F1 | WhatsApp Cloud API, cifrado de mensajes y datos, plantillas, estados de entrega | Implementada; falta configurar el número y la app en Meta |
-| F2 | Instagram y Messenger | Pendiente (requiere App Review de Meta) |
+| F2 | Instagram y Messenger: mensajes directos, comentario a mensaje privado, historias | Implementada; falta App Review y configuración en Meta |
 | F3 | IA: clasificación, resúmenes, agenda | Pendiente |
 
 ## Uso rápido

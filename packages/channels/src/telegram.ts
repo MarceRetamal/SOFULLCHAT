@@ -131,7 +131,7 @@ export function buildSetWebhook(token: string, url: string, secret: string): Htt
 
 /** Clasifica la respuesta de la Bot API para decidir si reintentar. */
 export type SendOutcome =
-  | { kind: "ok"; messageId?: string }
+  | { kind: "ok"; messageId?: string; recipientId?: string }
   | { kind: "retry"; afterSeconds: number; error: string }
   | { kind: "fail"; error: string };
 

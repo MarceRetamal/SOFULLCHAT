@@ -131,6 +131,33 @@ export const TriggerSchema = z.discriminatedUnion("kind", [
       priority: z.number().int().default(0),
     })
     .strict(),
+  z
+    .object({
+      /** Comentario público en una publicación: responde por privado (un único mensaje por comentario). */
+      kind: z.literal("comment"),
+      /** Sin palabras clave, cualquier comentario dispara el flujo (conviene acotarlo con media_ids). */
+      keywords: z.array(z.string().min(1)).min(1).optional(),
+      match: z.enum(["exact", "contains"]).default("contains"),
+      /** Ids de publicaciones a las que se limita el disparador. */
+      media_ids: z.array(z.string().min(1)).min(1).optional(),
+      channels: z.array(z.enum(["instagram", "messenger"])).optional(),
+      /** Respuesta pública al comentario; si hay varias, se elige una al azar para no repetir siempre el mismo texto. */
+      reply_public: z.array(z.string().min(1).max(300)).min(1).optional(),
+      /** No vuelve a responder por privado al mismo contacto con este flujo antes de este lapso. */
+      cooldown: DurationSchema.default("24h"),
+      priority: z.number().int().default(0),
+    })
+    .strict(),
+  z
+    .object({
+      /** Respuesta a una historia (Instagram). Sin palabras clave, cualquier respuesta dispara el flujo. */
+      kind: z.literal("story_reply"),
+      keywords: z.array(z.string().min(1)).min(1).optional(),
+      match: z.enum(["exact", "contains"]).default("contains"),
+      priority: z.number().int().default(0),
+    })
+    .strict(),
+  z.object({ kind: z.literal("story_mention"), priority: z.number().int().default(0) }).strict(),
   z.object({ kind: z.literal("new_contact"), priority: z.number().int().default(0) }).strict(),
   z.object({ kind: z.literal("default"), priority: z.number().int().default(0) }).strict(),
 ]);

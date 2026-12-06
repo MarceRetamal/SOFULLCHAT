@@ -4,6 +4,10 @@ import { z } from "zod";
 export const CHANNELS = ["telegram", "web", "whatsapp", "instagram", "messenger"] as const;
 export type Channel = (typeof CHANNELS)[number];
 
+/** Orígenes posibles de un evento entrante. */
+export const EVENT_SOURCES = ["message", "comment", "story_reply", "story_mention"] as const;
+export type EventSource = (typeof EVENT_SOURCES)[number];
+
 export const QuickReplySchema = z.object({
   title: z.string().min(1).max(40),
   payload: z.string().min(1).max(64),
@@ -30,9 +34,24 @@ export const InboundEventSchema = z
     handle: z.string().max(64).optional(),
     /** Adjunto recibido (audio, imagen, documento...). Se guarda la referencia; el archivo no se descarga en F1. */
     attachment: z.object({ type: z.string().max(32), id: z.string().max(200).optional() }).optional(),
+    /**
+     * Origen del evento. "message" (por defecto) es un mensaje directo; "comment" es un comentario
+     * público en una publicación; "story_reply" y "story_mention" son respuestas y menciones en historias.
+     */
+    source: z.enum(EVENT_SOURCES).optional(),
+    /** Comentario que originó el evento: permite la respuesta privada (una sola, dentro de 7 días). */
+    comment: z.object({ id: z.string().min(1).max(200), mediaId: z.string().max(200).optional() }).optional(),
+    /**
+     * Id con el que el canal identifica al contacto en los mensajes directos cuando difiere del que
+     * trajo el comentario (Facebook). Lo agrega el ruteo de alias; ningún adaptador lo produce.
+     */
+    deliverTo: z.string().max(200).optional(),
   })
   .refine((e) => e.text !== undefined || e.payload !== undefined || e.attachment !== undefined, {
     message: "El evento debe traer texto, payload o adjunto",
+  })
+  .refine((e) => (e.source === "comment") === (e.comment !== undefined), {
+    message: "Un comentario debe traer su id, y solo un comentario puede traerlo",
   });
 export type InboundEvent = z.infer<typeof InboundEventSchema>;
 
@@ -44,6 +63,13 @@ export interface OutboundMessage {
   quickReplies?: QuickReply[];
   /** Plantilla aprobada: única forma de escribir por WhatsApp fuera de la ventana de 24 h. */
   template?: TemplateRef;
+  /**
+   * Respuesta privada a un comentario (Instagram y Messenger): se envía al comentario, no al contacto.
+   * La plataforma admite un único mensaje por comentario, dentro de los 7 días.
+   */
+  privateReplyTo?: string;
+  /** Etiqueta HUMAN_AGENT: respuesta humana entre las 24 h y los 7 días (Instagram y Messenger). */
+  humanAgent?: boolean;
 }
 
 export interface TemplateRef {
@@ -73,6 +99,12 @@ export function isWindowOpen(channel: Channel, lastInboundAt: string | undefined
   if (!lastInboundAt) return false;
   return now.getTime() - Date.parse(lastInboundAt) < hours * 3_600_000;
 }
+
+/**
+ * Plazo extendido para respuestas humanas con la etiqueta HUMAN_AGENT, en horas.
+ * Solo Instagram y Messenger, y solo si la app tiene aprobada la función Human Agent.
+ */
+export const HUMAN_AGENT_HOURS: Partial<Record<Channel, number>> = { instagram: 168, messenger: 168 };
 
 /** Clave estable del contacto en un canal; nombra al Durable Object que serializa su conversación. */
 export function contactKey(channel: Channel, externalUserId: string): string {

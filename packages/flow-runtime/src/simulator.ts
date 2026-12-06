@@ -74,6 +74,31 @@ export class Simulator {
     return this.record(r.effects);
   }
 
+  /** El contacto comenta una publicación. Devuelve el mensaje privado que recibiría (como mucho uno). */
+  comment(text: string, opts: { commentId?: string; mediaId?: string } = {}): string[] {
+    this.transcript.push({ from: "contacto", text: `[comentario] ${text}`, at: this.now.toISOString() });
+    const commentId = opts.commentId ?? `c${this.transcript.length}`;
+    const r = handleInbound(this.state, { text, source: "comment", commentId, mediaId: opts.mediaId }, this.ctx());
+    this.state = r.state;
+    return this.record(r.effects);
+  }
+
+  /** El contacto responde una historia. */
+  storyReply(text: string): string[] {
+    this.transcript.push({ from: "contacto", text: `[respuesta a historia] ${text}`, at: this.now.toISOString() });
+    const r = handleInbound(this.state, { text, source: "story_reply" }, this.ctx());
+    this.state = r.state;
+    return this.record(r.effects);
+  }
+
+  /** El contacto menciona la cuenta en una historia. */
+  storyMention(): string[] {
+    this.transcript.push({ from: "contacto", text: "[mención en historia]", at: this.now.toISOString() });
+    const r = handleInbound(this.state, { attachment: "story_mention", source: "story_mention" }, this.ctx());
+    this.state = r.state;
+    return this.record(r.effects);
+  }
+
   /** Avanza el reloj y dispara las alarmas vencidas. */
   advance(duration: string): string[] {
     const target = this.now.getTime() + parseDuration(duration);

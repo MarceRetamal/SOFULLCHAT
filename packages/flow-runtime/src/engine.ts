@@ -1,4 +1,4 @@
-import { isWindowOpen, normalizeText, type Channel, type QuickReply } from "@sofullchat/core";
+import { isWindowOpen, normalizeText, type Channel, type EventSource, type QuickReply } from "@sofullchat/core";
 import { evaluate } from "./conditions.ts";
 import { parseDuration } from "./duration.ts";
 import type { FlowRegistry } from "./registry.ts";
@@ -32,10 +32,19 @@ export interface ContactState {
   run?: RunState;
   handoff?: { since: string; priority: HandoffPriority; note?: string };
   optedOut: boolean;
+  /** Último disparo por comentario de cada flujo (id de flujo → fecha): evita responder de más a quien comenta seguido. */
+  commentReplies?: Record<string, string>;
+  /**
+   * Id para escribirle por mensaje directo cuando difiere del id con que se creó el contacto
+   * (Facebook asigna ids distintos al comentario y al chat). El motor no lo usa: lo usa el envío.
+   */
+  deliverTo?: string;
 }
 
 export type Effect =
-  | { type: "send"; text: string; quickReplies?: QuickReply[]; flowId?: string; node?: string }
+  | { type: "send"; text: string; quickReplies?: QuickReply[]; flowId?: string; node?: string; privateReplyTo?: string }
+  /** Respuesta pública a un comentario. */
+  | { type: "comment_reply"; commentId: string; text: string }
   | { type: "schedule"; at: string }
   | { type: "cancel_schedule" }
   | { type: "handoff"; priority: HandoffPriority; reason: "flow" | "safety" | "error" | "invalid_input"; note?: string }
@@ -58,6 +67,12 @@ export interface InboundInput {
   payload?: string;
   /** Tipo de adjunto (audio, image...) cuando el contacto mandó un archivo en lugar de texto. */
   attachment?: string;
+  /** Origen del evento: mensaje directo (por defecto), comentario o historia. */
+  source?: EventSource;
+  /** Id del comentario, cuando el origen es un comentario. */
+  commentId?: string;
+  /** Publicación comentada. */
+  mediaId?: string;
 }
 
 /** Palabras de baja y alta. Son globales: valen en cualquier punto de cualquier flujo. */
@@ -279,15 +294,52 @@ export function resolveAnswer(node: AskNode, input: InboundInput): { value: stri
   return v.ok ? { value: v.value, next: node.next } : null;
 }
 
-function triggerMatches(t: Trigger, text: string | undefined, channel: Channel): boolean {
-  if (t.kind !== "keyword" || text === undefined) return false;
-  if (t.channels && !t.channels.includes(channel)) return false;
-  const words = (s: string) => normalizeText(s).replace(/[^a-z0-9ñ ]/g, " ").replace(/\s+/g, " ").trim();
+const words = (s: string) => normalizeText(s).replace(/[^a-z0-9ñ ]/g, " ").replace(/\s+/g, " ").trim();
+
+/** Coincidencia por palabra completa ("contains") o por texto entero ("exact"), sin tildes ni signos. */
+function keywordsMatch(keywords: string[], match: "exact" | "contains", text: string | undefined): boolean {
+  if (text === undefined) return false;
   const norm = words(text);
-  return t.keywords.some((k) => {
+  return keywords.some((k) => {
     const nk = words(k);
-    return t.match === "exact" ? norm === nk : ` ${norm} `.includes(` ${nk} `);
+    return match === "exact" ? norm === nk : ` ${norm} `.includes(` ${nk} `);
   });
+}
+
+function triggerMatches(t: Trigger, text: string | undefined, channel: Channel): boolean {
+  if (t.kind !== "keyword") return false;
+  if (t.channels && !t.channels.includes(channel)) return false;
+  return keywordsMatch(t.keywords, t.match, text);
+}
+
+/** Elige el mejor disparador de un tipo según su prioridad. */
+function bestTrigger<K extends Trigger["kind"]>(
+  flows: FlowRegistry,
+  kind: K,
+  pred: (t: Extract<Trigger, { kind: K }>) => boolean,
+): { flow: FlowDefinition; trigger: Extract<Trigger, { kind: K }> } | undefined {
+  let best: { flow: FlowDefinition; trigger: Extract<Trigger, { kind: K }> } | undefined;
+  for (const flow of flows.all()) {
+    for (const t of flow.triggers) {
+      if (t.kind !== kind) continue;
+      const typed = t as Extract<Trigger, { kind: K }>;
+      if (!pred(typed)) continue;
+      if (!best || typed.priority > best.trigger.priority) best = { flow, trigger: typed };
+    }
+  }
+  return best;
+}
+
+/** Disparador para un comentario: palabras clave, publicación y canal. */
+export function selectCommentTrigger(flows: FlowRegistry, input: InboundInput, channel: Channel) {
+  return bestTrigger(
+    flows,
+    "comment",
+    (t) =>
+      (!t.channels || (t.channels as Channel[]).includes(channel)) &&
+      (!t.media_ids || (input.mediaId !== undefined && t.media_ids.includes(input.mediaId))) &&
+      (!t.keywords || keywordsMatch(t.keywords, t.match, input.text)),
+  );
 }
 
 /** Elige el flujo a iniciar: palabra clave, luego contacto nuevo, luego flujo por defecto. */
@@ -298,28 +350,81 @@ export function selectFlow(
   isNewContact: boolean,
   keywordsOnly = false,
 ): FlowDefinition | undefined {
-  const byKind = (kind: Trigger["kind"], pred: (t: Trigger) => boolean) => {
-    let best: { flow: FlowDefinition; priority: number } | undefined;
-    for (const flow of flows.all()) {
-      for (const t of flow.triggers) {
-        if (t.kind !== kind || !pred(t)) continue;
-        if (!best || t.priority > best.priority) best = { flow, priority: t.priority };
-      }
-    }
-    return best?.flow;
-  };
   const text = input.text ?? input.payload;
-  const keyword = byKind("keyword", (t) => triggerMatches(t, text, channel));
+  if (input.source === "story_mention") return bestTrigger(flows, "story_mention", () => true)?.flow;
+  const story =
+    input.source === "story_reply" && !keywordsOnly
+      ? bestTrigger(flows, "story_reply", (t) => !t.keywords || keywordsMatch(t.keywords, t.match, text))?.flow
+      : undefined;
+  const keyword = bestTrigger(flows, "keyword", (t) => triggerMatches(t, text, channel))?.flow;
   if (keywordsOnly) return keyword;
   return (
+    story ??
     keyword ??
-    (isNewContact ? byKind("new_contact", () => true) : undefined) ??
-    byKind("default", () => true)
+    (isNewContact ? bestTrigger(flows, "new_contact", () => true)?.flow : undefined) ??
+    bestTrigger(flows, "default", () => true)?.flow
   );
+}
+
+/**
+ * Comentario público. No abre la ventana de mensajes: la plataforma admite una sola respuesta privada
+ * por comentario, y recién cuando el contacto contesta ese mensaje se puede seguir la conversación.
+ * Por eso todo lo que el flujo envía en este paso se une en un único mensaje privado.
+ * No se aplican las palabras de baja ni el protocolo de urgencias: un comentario público no es una consulta.
+ */
+function handleComment(state: ContactState, input: InboundInput, ctx: EngineContext): StepResult {
+  const ex = new Execution(state, ctx);
+  const s = ex.state;
+  if (s.optedOut || s.handoff || !input.commentId) return { state: s, effects: ex.effects };
+  const hit = selectCommentTrigger(ctx.flows, input, s.channel);
+  if (!hit) return { state: s, effects: ex.effects };
+
+  const now = ctx.now.getTime();
+  const last = s.commentReplies?.[hit.flow.id];
+  if (last && now - Date.parse(last) < parseDuration(hit.trigger.cooldown)) {
+    ex.log("info", `Comentario repetido: ${hit.flow.id} ya respondió a este contacto`);
+    return { state: s, effects: ex.effects };
+  }
+  // Se conserva solo el último mes para que el estado no crezca sin límite.
+  const recent = Object.entries(s.commentReplies ?? {}).filter(([, at]) => now - Date.parse(at) < 30 * 86_400_000);
+  s.commentReplies = { ...Object.fromEntries(recent), [hit.flow.id]: ctx.now.toISOString() };
+
+  ex.clearRun();
+  ex.run(hit.flow, hit.flow.start);
+
+  const sends = ex.effects.filter((e): e is Extract<Effect, { type: "send" }> => e.type === "send");
+  if (sends.length === 0) ex.log("warn", `El flujo ${hit.flow.id} no envía nada al comentario: la respuesta privada se pierde`);
+  const effects: Effect[] = [];
+  let merged = false;
+  for (const e of ex.effects) {
+    if (e.type !== "send") {
+      effects.push(e);
+      continue;
+    }
+    if (merged) continue;
+    merged = true;
+    const withOptions = [...sends].reverse().find((x) => x.quickReplies?.length);
+    effects.push({
+      type: "send",
+      text: sends.map((x) => x.text).join("\n\n"),
+      quickReplies: withOptions?.quickReplies,
+      flowId: sends[0]!.flowId,
+      node: sends[sends.length - 1]!.node,
+      privateReplyTo: input.commentId,
+    });
+  }
+
+  const publics = hit.trigger.reply_public;
+  if (publics) {
+    const pick = publics[Math.floor((ctx.random ?? Math.random)() * publics.length)] ?? publics[0]!;
+    effects.push({ type: "comment_reply", commentId: input.commentId, text: pick });
+  }
+  return { state: s, effects };
 }
 
 /** Procesa un mensaje entrante del contacto. */
 export function handleInbound(state: ContactState, input: InboundInput, ctx: EngineContext): StepResult {
+  if (input.source === "comment") return handleComment(state, input, ctx);
   const ex = new Execution(state, ctx);
   const s = ex.state;
   const isNew = !s.seenBefore;
@@ -353,6 +458,16 @@ export function handleInbound(state: ContactState, input: InboundInput, ctx: Eng
 
   // Con derivación activa, el bot calla: contesta una persona.
   if (s.handoff) return { state: s, effects: ex.effects };
+
+  // Una mención en una historia no responde ninguna pregunta: solo puede iniciar su propio flujo.
+  if (input.source === "story_mention") {
+    const flow = s.run?.status === "waiting_input" ? undefined : selectFlow(ctx.flows, input, s.channel, isNew);
+    if (flow) {
+      ex.clearRun();
+      ex.run(flow, flow.start);
+    }
+    return { state: s, effects: ex.effects };
+  }
 
   const run = s.run;
   if (run?.status === "waiting_input") {
