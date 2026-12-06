@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { isWindowOpen, type InboundEvent, type OutboundMessage, type TemplateRef } from "@sofullchat/core";
+import { HUMAN_AGENT_HOURS, isWindowOpen, type InboundEvent, type OutboundMessage, type TemplateRef } from "@sofullchat/core";
 import {
   handleInbound,
   handleWake,
@@ -67,11 +67,25 @@ export class ContactSession extends DurableObject<Env> {
       state = { ...state, displayName: event.displayName };
     }
 
+    // Facebook: el contacto llegó por un comentario y ahora escribe por Messenger con otro id.
+    if (event.deliverTo && state.deliverTo !== event.deliverTo) state = { ...state, deliverTo: event.deliverTo };
+
     // El teléfono que informa el canal (WhatsApp) queda disponible para los flujos.
     if (event.handle && state.fields.telefono_canal !== event.handle) {
       state = { ...state, fields: { ...state.fields, telefono_canal: event.handle } };
     }
-    const result = handleInbound(state, { text: event.text, payload: event.payload, attachment: event.attachment?.type }, { flows, now });
+    const result = handleInbound(
+      state,
+      {
+        text: event.text,
+        payload: event.payload,
+        attachment: event.attachment?.type,
+        source: event.source,
+        commentId: event.comment?.id,
+        mediaId: event.comment?.mediaId,
+      },
+      { flows, now },
+    );
     const sealer = await this.sealer();
     const pre: SqlSpec[] = [
       logEvent(event.eventId, event.channel, at),
@@ -80,7 +94,9 @@ export class ContactSession extends DurableObject<Env> {
         contactId: state.contactId,
         channel: event.channel,
         direction: "in",
-        bodyJson: await sealer.seal(JSON.stringify({ text: event.text, payload: event.payload, attachment: event.attachment })),
+        bodyJson: await sealer.seal(
+          JSON.stringify({ text: event.text, payload: event.payload, attachment: event.attachment, source: event.source, comment: event.comment }),
+        ),
         sentBy: "contacto",
         status: "recibido",
         at,
@@ -106,14 +122,24 @@ export class ContactSession extends DurableObject<Env> {
 
   /**
    * Respuesta escrita por una persona desde el panel. No altera la derivación.
-   * En canales con ventana de 24 h, fuera de ella solo se puede usar una plantilla (sendTemplate).
+   * En canales con ventana de 24 h, fuera de ella: WhatsApp solo admite una plantilla (sendTemplate);
+   * Instagram y Messenger admiten la etiqueta HUMAN_AGENT hasta los 7 días, si la app la tiene aprobada.
    */
   async humanReply(text: string): Promise<string> {
     await this.flush();
     const state = await this.load();
     if (!state) throw new Error("Contacto sin estado");
-    if (!isWindowOpen(state.channel, state.lastInboundAt, new Date())) throw new Error(WINDOW_CLOSED);
-    return this.sendHuman(state, { id: crypto.randomUUID(), text }, "respuesta_humana");
+    const now = new Date();
+    const msg: OutboundMessage = { id: crypto.randomUUID(), text };
+    if (!isWindowOpen(state.channel, state.lastInboundAt, now)) {
+      const hours = HUMAN_AGENT_HOURS[state.channel];
+      const last = state.lastInboundAt ? Date.parse(state.lastInboundAt) : undefined;
+      if (hours === undefined || this.env.META_HUMAN_AGENT !== "true" || last === undefined || now.getTime() - last >= hours * 3_600_000) {
+        throw new Error(WINDOW_CLOSED);
+      }
+      msg.humanAgent = true;
+    }
+    return this.sendHuman(state, msg, msg.humanAgent ? "respuesta_humana_human_agent" : "respuesta_humana");
   }
 
   /** Envía una plantilla aprobada de WhatsApp. Válido dentro y fuera de la ventana. */
@@ -144,7 +170,7 @@ export class ContactSession extends DurableObject<Env> {
         }),
         audit("admin", action, state.contactId, null, at),
       ],
-      jobs: [{ type: "deliver", channel: state.channel, externalUserId: state.externalUserId, messages: [msg] }],
+      jobs: [{ type: "deliver", channel: state.channel, externalUserId: state.deliverTo ?? state.externalUserId, messages: [msg] }],
     });
     return msg.id;
   }
@@ -178,7 +204,7 @@ export class ContactSession extends DurableObject<Env> {
     for (const e of effects) {
       switch (e.type) {
         case "send": {
-          const msg: OutboundMessage = { id: crypto.randomUUID(), text: e.text, quickReplies: e.quickReplies };
+          const msg: OutboundMessage = { id: crypto.randomUUID(), text: e.text, quickReplies: e.quickReplies, privateReplyTo: e.privateReplyTo };
           outgoing.push(msg);
           sql.push(
             insertMessage({
@@ -186,7 +212,7 @@ export class ContactSession extends DurableObject<Env> {
               contactId: state.contactId,
               channel: state.channel,
               direction: "out",
-              bodyJson: await sealer.seal(JSON.stringify({ text: e.text, quickReplies: e.quickReplies })),
+              bodyJson: await sealer.seal(JSON.stringify({ text: e.text, quickReplies: e.quickReplies, privateReplyTo: e.privateReplyTo })),
               sentBy: "bot",
               status: "en_cola",
               flowId: e.flowId,
@@ -196,6 +222,11 @@ export class ContactSession extends DurableObject<Env> {
           );
           break;
         }
+        case "comment_reply":
+          if (state.channel === "instagram" || state.channel === "messenger") {
+            jobs.push({ type: "comment_reply", channel: state.channel, commentId: e.commentId, text: e.text, contactId: state.contactId });
+          }
+          break;
         case "schedule":
           alarms.push({ type: "set", at: Date.parse(e.at) });
           break;
@@ -213,7 +244,13 @@ export class ContactSession extends DurableObject<Env> {
       }
     }
     if (outgoing.length) {
-      jobs.unshift({ type: "deliver", channel: state.channel, externalUserId: state.externalUserId, messages: outgoing });
+      jobs.unshift({
+        type: "deliver",
+        channel: state.channel,
+        externalUserId: state.deliverTo ?? state.externalUserId,
+        canonicalId: state.externalUserId,
+        messages: outgoing,
+      });
     }
     sql.push(...mirrorContact(state, at, await this.sealedFields(state)));
     await this.persist(state, { sql, jobs }, alarms, recent);

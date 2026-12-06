@@ -1,0 +1,11 @@
+# Menciones en historias de Instagram: agradecimiento breve y acceso al menú.
+id: historias
+version: 1
+description: Responde a quien menciona la cuenta en una historia.
+triggers:
+  - kind: story_mention
+start: gracias
+nodes:
+  gracias:
+    type: send
+    text: "¡Gracias por mencionarnos! Si querés dejar una consulta para el estudio, escribí MENU."

@@ -1,0 +1,26 @@
+# Comentario a mensaje privado (Instagram y Facebook).
+# Todo lo que el flujo envía hasta la primera pregunta llega en una única respuesta privada:
+# Meta admite un solo mensaje por comentario. Por eso no hay demoras antes de esa pregunta.
+id: comentarios
+version: 1
+description: Quien comenta INFO, CONSULTA o ASESORAMIENTO recibe un mensaje privado con el menú de consultas.
+triggers:
+  - kind: comment
+    keywords: [info, consulta, consultas, asesoramiento]
+    reply_public:
+      - "Te escribimos por mensaje privado."
+      - "Te enviamos un mensaje privado."
+      - "Revisá tus mensajes privados."
+    cooldown: 24h
+    priority: 10
+start: saludo
+nodes:
+  saludo:
+    type: send
+    text: "Hola, gracias por comentar. Soy el asistente automático del Estudio Retamal: mis respuestas no constituyen asesoramiento jurídico, pero te ayudo a dejar tu consulta para que el estudio la revise."
+    next: seguir
+
+  seguir:
+    type: goto
+    flow: bienvenida
+    node: menu

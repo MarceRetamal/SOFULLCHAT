@@ -44,9 +44,16 @@
     "NOTIFY_INCLUDE_TEXT": "false",
     // WhatsApp Cloud API: id del número de negocio (App Dashboard > WhatsApp > API Setup). Vacío desactiva el canal.
     "WHATSAPP_PHONE_NUMBER_ID": "",
-    "WHATSAPP_API_VERSION": "v27.0"
+    "WHATSAPP_API_VERSION": "v27.0",
+    // Instagram y Messenger: id de la página de Facebook (vacío desactiva ambos) y de la cuenta de Instagram vinculada.
+    "META_PAGE_ID": "",
+    "INSTAGRAM_ACCOUNT_ID": "",
+    "META_API_VERSION": "v27.0",
+    // "true" solo si Meta aprobó la función Human Agent para la app.
+    "META_HUMAN_AGENT": "false"
   }
   // Secretos (npx wrangler secret put NOMBRE):
   //   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TOKEN, MESSAGES_KEY,
-  //   WHATSAPP_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN
+  //   WHATSAPP_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN,
+  //   META_PAGE_TOKEN, META_APP_SECRET, META_VERIFY_TOKEN
 }

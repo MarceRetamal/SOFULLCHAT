@@ -312,6 +312,19 @@ Decisiones de la Fase 0 respecto del diseño original:
 | Adjuntos | Se registra tipo e id; descarga a R2 pendiente | Reduce alcance de F1 |
 | Estados | Los webhooks de estado actualizan `delivery_status` (enviado, entregado, leído, fallido) | Trazabilidad de cada mensaje |
 
+### Fase 2 (Instagram y Messenger): decisiones
+
+| Tema | Decisión | Motivo |
+|---|---|---|
+| Integración | Plataforma de mensajería de Meta con Facebook Login: token de página permanente, host `graph.facebook.com`, un webhook para los dos canales | Un solo token y un solo secreto; los tokens de Instagram Login vencen a los 60 días |
+| Comentario a DM | Un comentario no abre la ventana: el motor une lo enviado en una única respuesta privada (`recipient.comment_id`) y espera la respuesta del contacto | Meta admite un solo mensaje por comentario, dentro de los 7 días |
+| Opciones en Instagram | Respuestas rápidas en mensajes directos; numeradas en el texto de la respuesta privada | Las respuestas rápidas no se ven en escritorio y la respuesta privada de Instagram se documenta solo con texto |
+| Identidad en Facebook | El id del comentario y el de Messenger difieren: alias guardado con el `recipient_id` que devuelve la respuesta privada | Continuidad de la conversación sin consultar perfiles |
+| Repeticiones | `cooldown` por flujo y contacto (24 h por defecto) | Evitar respuestas en serie a quien comenta varias veces |
+| Bucles | Se ignoran comentarios y ecos de la propia cuenta | La respuesta pública genera otro webhook de comentario |
+| Ventana extendida | Etiqueta `HUMAN_AGENT` solo para respuestas desde el panel, entre 24 h y 7 días, si `META_HUMAN_AGENT=true` | Política de etiquetas de Meta: nunca contenido promocional |
+| Urgencias y baja | No se aplican a comentarios públicos | Un comentario no es una consulta; evita respuestas privadas a palabras sueltas |
+
 ## 10. Plan por fases
 
 | Fase | Alcance | Bloqueos externos | Resultado |

@@ -19,10 +19,17 @@ nodes:
 | kind | Cuándo se dispara |
 |---|---|
 | `keyword` | El mensaje coincide con una palabra clave. `match: exact` (mensaje completo) o `contains` (palabra dentro del mensaje). `priority` desempata. `channels` lo limita a ciertos canales |
+| `comment` | Comentario público en Instagram o Facebook. `keywords` (opcional; sin ellas, cualquier comentario), `match` (`contains` por defecto), `media_ids` para limitarlo a publicaciones, `channels` (`instagram`, `messenger`), `reply_public` (textos de respuesta pública; se elige uno al azar) y `cooldown` (no repetir al mismo contacto antes de ese lapso; 24h por defecto) |
+| `story_reply` | Respuesta a una historia de Instagram, con `keywords` opcionales. Tiene prioridad sobre las palabras clave comunes |
+| `story_mention` | Mención de la cuenta en una historia de Instagram. Nunca responde una pregunta pendiente |
 | `new_contact` | Primer mensaje de un contacto |
 | `default` | Ningún otro disparador coincidió |
 
-Orden: palabra clave, contacto nuevo, por defecto. Una palabra clave interrumpe una pregunta cerrada (opciones, fecha, teléfono) si la respuesta no es válida; nunca interrumpe una pregunta de texto libre.
+Orden para mensajes directos: respuesta a historia, palabra clave, contacto nuevo, por defecto. Los comentarios solo activan disparadores `comment`.
+
+Flujos de comentario: Meta admite un único mensaje privado por comentario, así que todo lo que el flujo envía hasta la primera pregunta se une en ese mensaje. No pongas demoras antes de esa pregunta (lo que venga después de una demora no llega si la persona nunca contestó). Ver `flows/comentarios.yaml`.
+
+ Una palabra clave interrumpe una pregunta cerrada (opciones, fecha, teléfono) si la respuesta no es válida; nunca interrumpe una pregunta de texto libre.
 
 ## Nodos
 

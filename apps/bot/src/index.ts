@@ -1,13 +1,15 @@
-import { InboundEventSchema, contactKey } from "@sofullchat/core";
+import { InboundEventSchema, contactKey, type InboundEvent } from "@sofullchat/core";
 import {
   TELEGRAM_SECRET_HEADER,
   buildAnswerCallback,
   metaVerifyChallenge,
+  parseMetaWebhook,
   parseTelegramUpdate,
   parseWebMessage,
   parseWhatsAppWebhook,
   verifyMetaSignature,
   verifyTelegramSecret,
+  type MetaWebhook,
   type TelegramUpdate,
   type WaWebhook,
 } from "@sofullchat/channels";
@@ -87,6 +89,43 @@ async function whatsappWebhook(req: Request, url: URL, env: Env, ctx: ExecutionC
     ctx.waitUntil(env.DB.batch(stmts).then(() => undefined, (e: Error) => console.error(`Estados de WhatsApp: ${e.message}`)));
   }
   return new Response("ok");
+}
+
+/** Webhook común de Instagram (object "instagram") y Messenger (object "page"). */
+async function metaWebhook(req: Request, url: URL, env: Env): Promise<Response> {
+  if (!env.META_PAGE_ID || !env.META_APP_SECRET || !env.META_VERIFY_TOKEN) return new Response("not found", { status: 404 });
+  if (req.method === "GET") {
+    const challenge = metaVerifyChallenge(url, env.META_VERIFY_TOKEN);
+    return challenge ? new Response(challenge, { headers: { "content-type": "text/plain" } }) : new Response("forbidden", { status: 403 });
+  }
+  const raw = await req.text();
+  if (raw.length > 2_000_000) return new Response("too large", { status: 413 });
+  if (!(await verifyMetaSignature(raw, req.headers.get("x-hub-signature-256"), env.META_APP_SECRET))) {
+    return new Response("forbidden", { status: 403 });
+  }
+  let body: MetaWebhook;
+  try {
+    body = JSON.parse(raw) as MetaWebhook;
+  } catch {
+    return new Response("bad request", { status: 400 });
+  }
+  const events = parseMetaWebhook(body, { pageId: env.META_PAGE_ID, igAccountId: env.INSTAGRAM_ACCOUNT_ID || undefined }, new Date());
+  for (let i = 0; i < events.length; i += 100) {
+    await env.INBOUND.sendBatch(events.slice(i, i + 100).map((event) => ({ body: { type: "inbound" as const, event } })));
+  }
+  return new Response("ok");
+}
+
+/**
+ * Si el remitente es un alias (id de Messenger de alguien que llegó por un comentario de Facebook),
+ * el evento se entrega al contacto original y se recuerda a qué id hay que contestarle.
+ */
+async function resolveAlias(env: Env, event: InboundEvent): Promise<InboundEvent> {
+  if (event.source === "comment" || (event.channel !== "messenger" && event.channel !== "instagram")) return event;
+  const row = await env.DB.prepare("SELECT external_id FROM identity_aliases WHERE channel = ? AND alias_id = ?")
+    .bind(event.channel, event.externalUserId)
+    .first<{ external_id: string }>();
+  return row ? { ...event, externalUserId: row.external_id, deliverTo: event.externalUserId } : event;
 }
 
 async function webPost(req: Request, env: Env, cors: Record<string, string>): Promise<Response> {
@@ -186,7 +225,11 @@ async function admin(req: Request, url: URL, env: Env): Promise<Response> {
         return json({ id: await stub.humanReply(text) }, 202);
       } catch (e) {
         if ((e as Error).message.includes(WINDOW_CLOSED)) {
-          return json({ error: "Pasaron más de 24 h desde el último mensaje del contacto: solo se puede enviar una plantilla aprobada." }, 409);
+          const error =
+            identity.channel === "whatsapp"
+              ? "Pasaron más de 24 h desde el último mensaje del contacto: solo se puede enviar una plantilla aprobada."
+              : "La ventana para escribirle está cerrada: el contacto tiene que volver a escribir (o, si la app tiene Human Agent aprobado, hasta 7 días).";
+          return json({ error }, 409);
         }
         throw e;
       }
@@ -220,6 +263,7 @@ export default {
 
     if (path === "/webhooks/telegram" && req.method === "POST") return telegramWebhook(req, env, ctx);
     if (path === "/webhooks/whatsapp" && (req.method === "GET" || req.method === "POST")) return whatsappWebhook(req, url, env, ctx);
+    if (path === "/webhooks/meta" && (req.method === "GET" || req.method === "POST")) return metaWebhook(req, url, env);
 
     if (path.startsWith("/web/")) {
       const cors = corsHeaders(req, env);
@@ -253,7 +297,8 @@ export default {
           continue;
         }
         try {
-          await session(env, parsed.data.channel, parsed.data.externalUserId).handleInbound(parsed.data);
+          const event = await resolveAlias(env, parsed.data);
+          await session(env, event.channel, event.externalUserId).handleInbound(event);
           msg.ack();
         } catch (e) {
           console.error(`Error procesando ${parsed.data.eventId}: ${(e as Error).message}`);
