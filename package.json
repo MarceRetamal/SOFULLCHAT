@@ -1,0 +1,28 @@
+{
+  "name": "sofullchat",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build:flows": "node scripts/build-flows.ts",
+    "typecheck": "npm run build:flows && tsc -p tsconfig.json && tsc -p apps/bot/tsconfig.json",
+    "test": "npm run build:flows && vitest run",
+    "check": "npm run typecheck && vitest run",
+    "dev": "npm run build:flows && npm run dev -w @sofullchat/bot",
+    "deploy": "npm run check && npm run deploy -w @sofullchat/bot"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0",
+    "yaml": "^2.9.1"
+  }
+}

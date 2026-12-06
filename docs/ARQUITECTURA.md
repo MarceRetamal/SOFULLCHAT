@@ -261,36 +261,43 @@ La firma de los webhooks se verifica siempre: Meta firma con `X-Hub-Signature-25
 
 ## 9. Estructura del repositorio y DevOps
 
-Repositorio `sofullchat`, monorepo con npm workspaces:
+Monorepo con npm workspaces. La Fase 0 está implementada así:
 
 ```
 sofullchat/
   apps/
-    ingress/          Worker de webhooks
-    engine/           Worker consumidor + Durable Object ContactoSesion
-    sender/           Worker de salida (rate limit, ventanas, plantillas)
-    admin/            Next.js en Workers (OpenNext), detrás de Access
+    bot/              Worker único: webhooks, consumidores de colas, Durable Object ContactSession,
+                      envíos, chat web y API del panel
+      migrations/     esquema D1
+      wrangler.jsonc  colas, D1, Durable Objects, límites y variables
   packages/
-    core/             tipos canónicos (EventoCanónico, Mensaje, Contacto), validación con zod
-    flow-runtime/     intérprete de flujos, puro y testeable sin Cloudflare
-    channels/         adaptadores: whatsapp, instagram, messenger, telegram, web, email
-    ai/               clasificador, redacción de PII, prompts versionados
+    core/             tipos canónicos (InboundEvent, OutboundMessage), ventanas por canal, utilidades
+    flow-runtime/     intérprete de flujos, protocolo de urgencias y simulador; puro y testeable sin Cloudflare
+    channels/         adaptadores de Telegram y chat web
   flows/              flujos en YAML, versionados en git
-  migrations/         esquema D1
-  tests/
-    simulator/        conversaciones de prueba por flujo
-  wrangler.*.jsonc    un archivo por Worker, entornos dev y prod
+  scripts/            compilación y validación de flujos
+  .github/workflows/  CI
 ```
+
+Decisiones de la Fase 0 respecto del diseño original:
+
+| Diseño | Implementado en F0 | Motivo |
+|---|---|---|
+| Cuatro Workers (ingress, engine, sender, admin) | Un Worker con los tres roles | A este volumen separar no aporta y complica el despliegue. Los módulos ya están separados en archivos y se pueden partir sin reescribir |
+| Versiones de flujos en D1 | Flujos en git, compilados al Worker | Cada despliegue es una versión; el historial es el de git |
+| Panel Next.js | API del panel con token, sin interfaz todavía | La interfaz se construye sobre esta API en la fase siguiente |
+| Chat web por WebSocket | Chat web por consulta periódica cada 2,5 s | Más simple y suficiente para un estudio |
+| Cifrado a nivel campo de los mensajes | Pendiente | D1 cifra en reposo; el cifrado por campo se agrega antes de sumar WhatsApp |
+| IA (clasificación y resúmenes) | Pendiente (F3) | El protocolo de urgencias funciona hoy con frases, sin IA |
 
 | Área | Decisión |
 |---|---|
-| Entornos | `dev` (Telegram y web chat de prueba, D1 separada) y `prod` |
-| CI | GitHub Actions: lint, typecheck, tests de `flow-runtime` y simulador, migraciones D1 en dry run |
-| CD | Merge a `main` despliega con `wrangler deploy`, igual que el sitio |
-| Pruebas | Vitest con el pool de Workers (Miniflare) para Durable Objects y colas |
-| Observabilidad | Logs y trazas de Workers; métricas propias en D1 (mensajes por canal, tasa de handoff, flujos con error) |
-| Respaldo | D1 Time Travel más exportación semanal a R2 |
-| Costo estimado | Plan Workers Paid (USD 5/mes) cubre el volumen de un estudio; IA por uso con tope en AI Gateway; WhatsApp solo por plantillas enviadas |
+| Entornos | Local con `wrangler dev` (D1, colas y Durable Objects simulados) y producción |
+| CI | GitHub Actions: tipos, tests (motor, flujos reales y adaptadores) y empaquetado del Worker |
+| CD | `npm run deploy` corre todas las verificaciones antes de desplegar |
+| Observabilidad | Logs de Workers, sin contenido de mensajes; estados de envío en `messages` |
+| Respaldo | D1 Time Travel; exportación periódica a R2 pendiente |
+| Costo estimado | Plan Workers Paid (USD 5/mes) cubre el volumen de un estudio; Queues y Durable Objects están incluidos en ese plan dentro de sus cuotas [A VERIFICAR: cuotas vigentes] |
 
 ---
 

@@ -1,0 +1,70 @@
+# Flujo principal: saludo, menú y toma de datos básicos de una consulta.
+id: bienvenida
+version: 1
+description: Saludo, menú de temas y toma de datos para que el estudio revise la consulta.
+triggers:
+  - kind: new_contact
+  - kind: default
+  - kind: keyword
+    keywords: [menu, inicio, hola]
+start: saludo
+nodes:
+  saludo:
+    type: send
+    text: "Hola {{first_name}}. Soy el asistente automático del Estudio Retamal. Mis respuestas son automáticas y no constituyen asesoramiento jurídico."
+    next: menu
+
+  menu:
+    type: ask
+    text: "¿Sobre qué tema es tu consulta?"
+    validate: options
+    options:
+      - { title: "Laboral", value: laboral, next: marcar }
+      - { title: "Familia", value: familia, next: marcar }
+      - { title: "Civil o daños", value: civil, next: marcar }
+      - { title: "Otro tema", value: otro, next: marcar }
+      - { title: "Hablar con el estudio", value: humano, next: pedir_humano }
+    save_to: area
+    retry_text: "Elegí una de las opciones o escribí su número."
+
+  marcar:
+    type: action
+    add_tags: [consulta]
+    next: nombre
+
+  nombre:
+    type: ask
+    text: "¿Cuál es tu nombre y apellido?"
+    save_to: nombre
+    next: telefono
+
+  telefono:
+    type: ask
+    text: "¿A qué teléfono te puede llamar el estudio? Escribilo con código de área."
+    validate: phone_ar
+    save_to: telefono
+    retry_text: "No reconocí el número. Escribilo con código de área, por ejemplo 221 456 7890."
+    next: relato
+
+  relato:
+    type: ask
+    text: "Contame en pocas líneas qué pasó. Evitá datos de otras personas que no sean necesarios."
+    save_to: relato
+    timeout: { after: 23h, next: abandono }
+    next: cierre
+
+  cierre:
+    type: handoff
+    priority: normal
+    text: "Gracias, {{fields.nombre}}. El estudio va a revisar tu consulta y se va a comunicar al {{fields.telefono}}."
+    note: "Consulta nueva desde el bot"
+
+  pedir_humano:
+    type: handoff
+    priority: normal
+    text: "Le aviso al estudio para que te responda una persona."
+    note: "Pidió hablar con una persona"
+
+  abandono:
+    type: send
+    text: "Quedó la consulta a medias. Cuando quieras retomarla, escribí MENU."

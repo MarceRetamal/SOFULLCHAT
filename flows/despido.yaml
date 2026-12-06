@@ -1,0 +1,57 @@
+# Disparador por palabra clave para consultas por despido.
+id: despido
+version: 1
+description: Preguntas iniciales ante un despido y derivación prioritaria si la fecha es antigua.
+triggers:
+  - kind: keyword
+    keywords: [despido, despidieron, echaron]
+    match: contains
+    priority: 10
+start: intro
+nodes:
+  intro:
+    type: send
+    text: "Lamento lo que te pasó. Te hago dos preguntas para que el estudio pueda revisar tu caso."
+    next: fecha
+
+  fecha:
+    type: ask
+    text: "¿En qué fecha fue el despido? Escribila como dd/mm/aaaa."
+    validate: date
+    save_to: fecha_despido
+    retry_text: "Necesito la fecha en formato dd/mm/aaaa, por ejemplo 15/03/2026."
+    next: telegrama
+
+  telegrama:
+    type: ask
+    text: "¿Recibiste carta documento o telegrama de despido?"
+    validate: options
+    options:
+      - { title: "Sí", value: si }
+      - { title: "No", value: "no" }
+      - { title: "No sé", value: no_se }
+    save_to: telegrama
+    next: marcar
+
+  marcar:
+    type: action
+    add_tags: [laboral, despido]
+    set_fields: { area: laboral }
+    next: plazo
+
+  plazo:
+    type: condition
+    when: { field: fecha_despido, op: days_since_gt, value: 300 }
+    then: urgente
+    else: datos
+
+  urgente:
+    type: handoff
+    priority: alta
+    text: "Por la fecha que indicás, conviene que el estudio lo revise cuanto antes. Ya lo marqué como prioritario."
+    note: "Despido de hace más de 10 meses: revisar plazos de prescripción."
+
+  datos:
+    type: goto
+    flow: bienvenida
+    node: nombre

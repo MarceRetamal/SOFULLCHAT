@@ -1,0 +1,3 @@
+TELEGRAM_BOT_TOKEN=123456:ABC
+TELEGRAM_WEBHOOK_SECRET=un-secreto-largo-y-aleatorio
+ADMIN_TOKEN=otro-secreto-largo-y-aleatorio
