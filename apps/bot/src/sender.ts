@@ -1,14 +1,38 @@
-import { buildTelegramSend, classifyTelegramResponse, type HttpRequestSpec, type SendOutcome } from "@sofullchat/channels";
+import {
+  buildTelegramSend,
+  buildWhatsAppSend,
+  classifyTelegramResponse,
+  classifyWhatsAppResponse,
+  isOutsideWindowError,
+  type HttpRequestSpec,
+  type SendOutcome,
+} from "@sofullchat/channels";
 import type { Env, OutboundJob } from "./env.ts";
 
-async function callTelegram(spec: HttpRequestSpec): Promise<SendOutcome> {
+async function callApi(spec: HttpRequestSpec, classify: (status: number, body: unknown) => SendOutcome): Promise<SendOutcome> {
   try {
     const res = await fetch(spec.url, spec.init);
     const body = await res.json().catch(() => null);
-    return classifyTelegramResponse(res.status, body);
+    return classify(res.status, body);
   } catch (e) {
     return { kind: "retry", afterSeconds: 10, error: (e as Error).message };
   }
+}
+
+const callTelegram = (spec: HttpRequestSpec) => callApi(spec, classifyTelegramResponse);
+const callWhatsApp = (spec: HttpRequestSpec) => callApi(spec, classifyWhatsAppResponse);
+
+/** Envía las llamadas de un mensaje en orden. Devuelve el id externo del último trozo, o el resultado de error. */
+async function sendSpecs(
+  specs: HttpRequestSpec[],
+  call: (s: HttpRequestSpec) => Promise<SendOutcome>,
+): Promise<SendOutcome> {
+  let last: SendOutcome = { kind: "ok" };
+  for (const spec of specs) {
+    last = await call(spec);
+    if (last.kind !== "ok") return last;
+  }
+  return last;
 }
 
 async function setStatus(env: Env, id: string, status: "enviado" | "fallido", extra: { externalId?: string; error?: string } = {}) {
@@ -48,22 +72,30 @@ export async function deliver(env: Env, job: OutboundJob): Promise<number | null
         await setStatus(env, msg.id, "enviado");
         break;
       case "telegram": {
-        let lastId: string | undefined;
-        for (const spec of buildTelegramSend(env.TELEGRAM_BOT_TOKEN, job.externalUserId, msg)) {
-          const r = await callTelegram(spec);
-          if (r.kind === "retry") return r.afterSeconds;
-          if (r.kind === "fail") {
-            await setStatus(env, msg.id, "fallido", { error: r.error });
-            lastId = undefined;
-            break;
-          }
-          lastId = r.messageId;
+        const r = await sendSpecs(buildTelegramSend(env.TELEGRAM_BOT_TOKEN, job.externalUserId, msg), callTelegram);
+        if (r.kind === "retry") return r.afterSeconds;
+        if (r.kind === "fail") await setStatus(env, msg.id, "fallido", { error: r.error });
+        else await setStatus(env, msg.id, "enviado", { externalId: r.messageId });
+        break;
+      }
+      case "whatsapp": {
+        if (!env.WHATSAPP_TOKEN || !env.WHATSAPP_PHONE_NUMBER_ID) {
+          await setStatus(env, msg.id, "fallido", { error: "WhatsApp sin configurar" });
+          break;
         }
-        if (lastId !== undefined) await setStatus(env, msg.id, "enviado", { externalId: lastId });
+        const cfg = { token: env.WHATSAPP_TOKEN, phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID, apiVersion: env.WHATSAPP_API_VERSION || "v27.0" };
+        const r = await sendSpecs(buildWhatsAppSend(cfg, job.externalUserId, msg), callWhatsApp);
+        if (r.kind === "retry") return r.afterSeconds;
+        if (r.kind === "fail") {
+          const error = isOutsideWindowError(r.error) ? `Fuera de la ventana de 24 h: usar una plantilla (${r.error})` : r.error;
+          await setStatus(env, msg.id, "fallido", { error });
+        } else {
+          await setStatus(env, msg.id, "enviado", { externalId: r.messageId });
+        }
         break;
       }
       default:
-        // WhatsApp, Instagram y Messenger llegan en F1 y F2.
+        // Instagram y Messenger llegan en F2.
         await setStatus(env, msg.id, "fallido", { error: `Canal ${job.channel} sin adaptador todavía` });
     }
   }

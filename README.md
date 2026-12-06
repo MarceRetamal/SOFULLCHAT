@@ -9,7 +9,7 @@ Corre en Cloudflare Workers con Queues, Durable Objects (uno por contacto) y D1.
 | Fase | Alcance | Estado |
 |---|---|---|
 | F0 | Motor de flujos, simulador, Telegram, chat web, API del panel, protocolo de urgencias | Implementada |
-| F1 | WhatsApp Cloud API | Pendiente (requiere número dedicado y verificación en Meta) |
+| F1 | WhatsApp Cloud API, cifrado de mensajes y datos, plantillas, estados de entrega | Implementada; falta configurar el número y la app en Meta |
 | F2 | Instagram y Messenger | Pendiente (requiere App Review de Meta) |
 | F3 | IA: clasificación, resúmenes, agenda | Pendiente |
 

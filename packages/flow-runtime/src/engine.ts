@@ -56,6 +56,8 @@ export interface EngineContext {
 export interface InboundInput {
   text?: string;
   payload?: string;
+  /** Tipo de adjunto (audio, image...) cuando el contacto mandó un archivo en lugar de texto. */
+  attachment?: string;
 }
 
 /** Palabras de baja y alta. Son globales: valen en cualquier punto de cualquier flujo. */
@@ -64,6 +66,8 @@ export const OPT_IN_WORDS = ["alta"];
 export const OPT_OUT_MESSAGE =
   "Listo, no vas a recibir más mensajes automáticos. Si querés volver a activarlos, escribí ALTA.";
 export const OPT_IN_MESSAGE = "Listo, se reactivaron las respuestas automáticas.";
+export const ATTACHMENT_MESSAGE =
+  "Recibí tu archivo y queda guardado para el estudio, pero no puedo escuchar audios ni leer archivos. ¿Me escribís la respuesta, por favor?";
 
 const MAX_STEPS = 100;
 
@@ -354,6 +358,11 @@ export function handleInbound(state: ContactState, input: InboundInput, ctx: Eng
   if (run?.status === "waiting_input") {
     const flow = ctx.flows.get(run.flowId);
     const node = flow?.nodes[run.node];
+    // Un adjunto sin texto no cuenta como respuesta ni como intento fallido.
+    if (flow && node?.type === "ask" && input.text === undefined && input.payload === undefined && input.attachment) {
+      ex.send(ATTACHMENT_MESSAGE);
+      return { state: s, effects: ex.effects };
+    }
     if (flow && node?.type === "ask") {
       if (flow.version !== run.version) ex.log("warn", `Contacto en ${flow.id} v${run.version}, publicado v${flow.version}`);
       // Una palabra clave interrumpe una pregunta cerrada cuando la respuesta no es válida.

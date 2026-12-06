@@ -55,7 +55,8 @@ export interface MessageRow {
   contactId: string;
   channel: Channel;
   direction: "in" | "out";
-  body: unknown;
+  /** JSON del cuerpo, ya cifrado si hay clave. */
+  bodyJson: string;
   sentBy: "contacto" | "bot" | "humano" | "sistema";
   status: "recibido" | "en_cola" | "enviado" | "fallido";
   flowId?: string;
@@ -72,7 +73,7 @@ export function insertMessage(m: MessageRow): SqlSpec {
     m.contactId,
     m.channel,
     m.direction,
-    JSON.stringify(m.body),
+    m.bodyJson,
     m.externalMessageId,
     m.flowId,
     m.nodeId,
@@ -83,7 +84,8 @@ export function insertMessage(m: MessageRow): SqlSpec {
 }
 
 /** Refleja en D1 el estado del Durable Object: campos, etiquetas, derivación y baja. */
-export function mirrorContact(s: ContactState, at: string): SqlSpec[] {
+/** `fields`: valores de los campos ya cifrados (misma clave que en el estado). */
+export function mirrorContact(s: ContactState, at: string, fields: Record<string, string>): SqlSpec[] {
   const specs: SqlSpec[] = [
     q(
       `UPDATE contacts SET display_name = COALESCE(?, display_name), last_seen_at = ?, status = ?,
@@ -100,7 +102,7 @@ export function mirrorContact(s: ContactState, at: string): SqlSpec[] {
     q("DELETE FROM contact_fields WHERE contact_id = ?", s.contactId),
     q("DELETE FROM contact_tags WHERE contact_id = ?", s.contactId),
   ];
-  for (const [k, v] of Object.entries(s.fields)) {
+  for (const [k, v] of Object.entries(fields)) {
     specs.push(q("INSERT INTO contact_fields (contact_id, key, value, updated_at) VALUES (?, ?, ?, ?)", s.contactId, k, v, at));
   }
   for (const t of s.tags) {
@@ -111,6 +113,10 @@ export function mirrorContact(s: ContactState, at: string): SqlSpec[] {
 
 export function audit(actor: string, action: string, contactId: string | null, detail: string | null, at: string): SqlSpec {
   return q("INSERT INTO audit_log (actor, action, contact_id, detail, at) VALUES (?, ?, ?, ?, ?)", actor, action, contactId, detail, at);
+}
+
+export function setHandle(channel: Channel, externalId: string, sealedHandle: string): SqlSpec {
+  return q("UPDATE contact_identities SET handle = ? WHERE channel = ? AND external_id = ?", sealedHandle, channel, externalId);
 }
 
 export async function identityOf(db: D1Database, contactId: string) {

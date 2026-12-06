@@ -1,6 +1,6 @@
 # Flujo principal: saludo, menú y toma de datos básicos de una consulta.
 id: bienvenida
-version: 1
+version: 2
 description: Saludo, menú de temas y toma de datos para que el estudio revise la consulta.
 triggers:
   - kind: new_contact
@@ -36,7 +36,19 @@ nodes:
     type: ask
     text: "¿Cuál es tu nombre y apellido?"
     save_to: nombre
-    next: telefono
+    next: tiene_telefono
+
+  # En WhatsApp el teléfono ya llega con el mensaje: no se vuelve a pedir.
+  tiene_telefono:
+    type: condition
+    when: { field: telefono_canal, op: exists }
+    then: usar_telefono_canal
+    else: telefono
+
+  usar_telefono_canal:
+    type: action
+    set_fields: { telefono: "{{fields.telefono_canal}}" }
+    next: relato
 
   telefono:
     type: ask

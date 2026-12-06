@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Simulator } from "../src/index.ts";
+import { ATTACHMENT_MESSAGE, Simulator, handleInbound } from "../src/index.ts";
 import { repoFlows } from "./helpers.ts";
 
 /** Conversaciones de punta a punta con los flujos reales de /flows. */
@@ -64,5 +64,25 @@ describe("flujos del repositorio", () => {
     libre.say("Me despidieron sin causa y no me pagaron");
     expect(libre.state.fields.relato).toBe("Me despidieron sin causa y no me pagaron");
     expect(libre.state.handoff?.priority).toBe("normal");
+  });
+
+  it("un audio en medio de una pregunta no cuenta como intento fallido", () => {
+    const sim = new Simulator(repoFlows(), { start });
+    sim.say("hola");
+    sim.tap("laboral");
+    sim.say("Juan");
+    sim.say("11 2345 6789");
+    const r = handleInbound(sim.state, { attachment: "audio" }, { flows: repoFlows(), now: start });
+    expect(r.effects).toEqual([{ type: "send", text: ATTACHMENT_MESSAGE, quickReplies: undefined, flowId: undefined, node: undefined }]);
+    expect(r.state.run).toMatchObject({ node: "relato", retries: 0 });
+  });
+
+  it("con teléfono informado por el canal no lo vuelve a pedir", () => {
+    const sim = new Simulator(repoFlows(), { start, channel: "whatsapp" });
+    sim.state = { ...sim.state, fields: { telefono_canal: "+5492214567890" } };
+    sim.say("hola");
+    sim.tap("civil");
+    expect(sim.say("Marta Ruiz")[0]).toContain("Contame en pocas líneas");
+    expect(sim.state.fields.telefono).toBe("+5492214567890");
   });
 });
